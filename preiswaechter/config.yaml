@@ -1,5 +1,5 @@
 name: "Preiswächter"
-version: "1.2.2"
+version: "1.3.0"
 slug: preiswaechter
 description: "Überwacht Produktseiten und meldet mögliche Preisfehler per Push"
 arch: [amd64, aarch64]

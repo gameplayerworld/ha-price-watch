@@ -177,6 +177,53 @@ def reason(item, prices):
     if len(prices) > 1 and price <= prices[1] * limit:
         return f"mindestens {percent:g} % unter dem nächsten Angebot ({prices[1]:.2f} €)"
 
+def add_log(log, price):
+    now = int(time.time())
+    if len(log) > 1 and log[-1][1] == price and log[-2][1] == price:
+        log = log[:-1]
+    return (log + [[now, price]])[-2000:]
+
+def eur(v):
+    return f"{v:,.2f} €".replace(",", "x").replace(".", ",").replace("x", ".")
+
+def average(log):
+    """Zeitgewichteter Durchschnittspreis."""
+    span = log[-1][0] - log[0][0]
+    if not span: return log[-1][1]
+    return sum(a[1] * (b[0] - a[0]) for a, b in zip(log, log[1:])) / span
+
+def forecast(log):
+    """Linearer Trend der letzten 30 Tage, ein Wert pro Tag."""
+    if not log or log[-1][0] - log[0][0] < 7 * 86400:
+        return "Prognose ab 7 Tagen Verlauf"
+    end = log[-1][0]
+    days, i = [], 0
+    for d in range(int(min(30, (end - log[0][0]) // 86400)), -1, -1):
+        t = end - d * 86400
+        while i + 1 < len(log) and log[i + 1][0] <= t: i += 1
+        days.append((-d, log[i][1]))
+    mx = sum(x for x, _ in days) / len(days)
+    my = sum(y for _, y in days) / len(days)
+    slope = sum((x - mx) * (y - my) for x, y in days) / sum((x - mx) ** 2 for x, _ in days)
+    price = log[-1][1]
+    guess = min(max(price + slope * 7, price * 0.7), price * 1.3)
+    word = "fallend" if guess < price * 0.99 else "steigend" if guess > price * 1.01 else "stabil"
+    return f"Trend {word}, in 7 Tagen etwa {eur(guess)} (grobe Schätzung)"
+
+def chart(log, target):
+    if len(log) < 2: return '<p class="muted">Verlauf erscheint nach der zweiten Prüfung</p>'
+    values = [p for _, p in log] + ([target] if target else [])
+    low, high = min(values), max(values)
+    t0, span = log[0][0], (log[-1][0] - log[0][0]) or 1
+    y = lambda p: 75 - (p - low) / ((high - low) or 1) * 70
+    path = f"M0 {y(log[0][1]):.1f}"
+    for t, p in log[1:]:
+        path += f" H{(t - t0) / span * 300:.1f} V{y(p):.1f}"
+    goal = f'<line class="goal" x1="0" x2="300" y1="{y(target):.1f}" y2="{y(target):.1f}"/>' if target else ""
+    date = lambda t: time.strftime("%d.%m.%y", time.localtime(t))
+    return (f'<svg viewBox="0 0 300 80" preserveAspectRatio="none" role="img" aria-label="Preisverlauf">'
+            f'<path d="{path}"/>{goal}</svg><div class="row muted"><span>{date(t0)}</span><span>{date(log[-1][0])}</span></div>')
+
 def check_all(force=False):
     with CHECK:
         for key, item in load().items():
@@ -189,7 +236,7 @@ def check_all(force=False):
                 price = prices[0]
                 new["ref"] = item.get("ref") or (item.get("history") or [price])[0]
                 why = reason({**item, **new}, prices)
-                new.update(price=price, error="", hit=bool(why))
+                new.update(price=price, error="", hit=bool(why), log=add_log(item.get("log", []), price))
                 if why:
                     repeat = (item.get("repeat") or OPT["repeat_minutes"]) * 60
                     wait = min(wait, repeat)
@@ -230,13 +277,25 @@ def form_data(headers, raw):
         else: fields[name] = data.decode("utf-8", "replace").strip()
     return fields, image
 
-PAGE = """<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+PAGE = """<!doctype html><html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
 <title>Preiswächter</title><style>
-:root{color-scheme:light dark}body{font:16px system-ui;max-width:42rem;margin:auto;padding:1rem}
-input,select,button{font:inherit;padding:.5rem;margin:.2rem 0;box-sizing:border-box}
-.w{width:100%}li{list-style:none;border-top:1px solid #8886;padding:.8rem 0}ul{padding:0}
-img{max-width:8rem;max-height:8rem;float:right}b{font-size:1.3rem}li form{display:inline}
-</style><h1>Preiswächter</h1>
+:root{color-scheme:light dark;--bg:#eef1f4;--card:#fff;--text:#17202b;--muted:#667385;--line:#d8dee6;--accent:#0b7a75;--good:#178a45}
+@media(prefers-color-scheme:dark){:root{--bg:#10161d;--card:#1a222c;--text:#e8edf3;--muted:#98a6b8;--line:#2d3846;--accent:#3fc1b8;--good:#56d183}}
+body{font:15px/1.5 system-ui;background:var(--bg);color:var(--text);max-width:68rem;margin:auto;padding:1rem}
+input,select,button{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:.5rem;padding:.55rem .7rem;margin:.25rem 0;box-sizing:border-box}
+button{cursor:pointer;font-weight:600}button:hover{border-color:var(--accent)}.w{width:100%}
+header,.row{display:flex;justify-content:space-between;align-items:center;gap:.5rem;flex-wrap:wrap}
+.box,details,.card{background:var(--card);border-radius:.9rem;padding:1rem;margin:.8rem 0}summary{cursor:pointer;font-weight:600;color:var(--accent)}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(20rem,100%),1fr));gap:1rem}.card{margin:0}.card form{display:inline}.hit{outline:2px solid var(--good)}
+.card img{width:4.5rem;height:4.5rem;object-fit:contain;background:#fff;border-radius:.5rem}.card a{color:inherit;font-weight:600;flex:1}
+.price{font-size:2rem;font-weight:700}.muted{color:var(--muted);font-size:.85rem}
+svg{width:100%;height:6rem}path{fill:none;stroke:var(--accent);stroke-width:2;vector-effect:non-scaling-stroke}
+.goal{stroke:var(--good);stroke-dasharray:5 4;vector-effect:non-scaling-stroke}
+.scroll{overflow-x:auto}table{width:100%;border-collapse:collapse;white-space:nowrap}td,th{text-align:right;padding:.4rem;border-bottom:1px solid var(--line)}td:first-child,th:first-child{text-align:left}
+</style><header><h1>Preiswächter</h1><div class="row">
+<form method="post" action="check"><button>Jetzt prüfen</button></form>
+<form method="post" action="test"><button>Test-Push senden</button></form></div></header>
+<details><summary>Artikel hinzufügen</summary>
 <form method="post" action="add" enctype="multipart/form-data">
 <input class="w" name="name" placeholder="Name" required>
 <input class="w" name="url" type="url" placeholder="Link zur Produktseite" required>
@@ -249,9 +308,7 @@ Pushover-Priorität <select name="prio"><option value="">Standard</option>
 <option value="1">Hoch</option><option value="2">Notfall (mit Bestätigung)</option></select><br>
 <input class="w" name="image_url" type="url" placeholder="Ersatz für das Bild: Bild-Link oder Amazon-Produktlink (optional)">
 <label>Eigenes Bild (optional, max. 5 MB) <input name="image" type="file" accept="image/*"></label><br>
-<button>Artikel hinzufügen</button></form>
-<form method="post" action="check"><button>Jetzt prüfen</button></form>
-<form method="post" action="test"><button>Test-Push senden</button></form><ul>"""
+<button>Artikel speichern</button></form></details>"""
 
 def button(action, key, label):
     return (f'<form method="post" action="{action}"><input type="hidden" name="id" value="{key}">'
@@ -276,18 +333,27 @@ class Web(BaseHTTPRequestHandler):
             if key not in items or not os.path.exists(img_path(key)): return self.send_error(404)
             with open(img_path(key), "rb") as f: data = f.read()
             return self.reply(mime(data), data)
-        html = PAGE
+        cards, rows = "", ""
         for key, i in items.items():
             img = f'<img src="img/{key}" alt="">' if os.path.exists(img_path(key)) else ""
-            price = f"{i['price']:.2f} €" if i.get("price") else "noch nicht geprüft"
-            goal = (f"Wunschpreis: {i['target']:.2f} €" if i.get("target")
-                    else f"Rabattziel: {i.get('percent') or OPT['drop_percent']:g} %")
-            state = "pausiert" if i.get("paused") else "Ziel erreicht" if i.get("hit") else ""
-            html += (f'<li>{img}<a href="{escape(i["url"])}" target="_blank" rel="noreferrer">{escape(i["name"])}</a>'
-                     f'<br>Aktuell: <b>{price}</b><br>{goal}<br>Wiederholung: alle '
-                     f'{i.get("repeat") or OPT["repeat_minutes"]} min<br>Priorität: {PRIOS.get(i.get("prio"), "Standard")}<br>{state} {escape(i.get("error", ""))}<br>'
-                     + button("pause", key, "Fortsetzen" if i.get("paused") else "Pausieren")
-                     + button("delete", key, "Entfernen") + "</li>")
+            log, target = i.get("log", []), i.get("target")
+            price = eur(i["price"]) if i.get("price") else "–"
+            goal = f"Wunschpreis {eur(target)}" if target else f"Rabattziel {i.get('percent') or OPT['drop_percent']:g} %"
+            state = "Pausiert" if i.get("paused") else "Ziel erreicht" if i.get("hit") else ""
+            name = escape(i["name"])
+            if log:
+                low, high = min(p for _, p in log), max(p for _, p in log)
+                rows += f"<tr><td>{name}</td><td>{price}</td><td>{eur(low)}</td><td>{eur(average(log))}</td><td>{eur(high)}</td></tr>"
+            cards += (f'<article class="card{" hit" if i.get("hit") else ""}"><div class="row">{img}'
+                      f'<a href="{escape(i["url"])}" target="_blank" rel="noreferrer">{name}</a></div>'
+                      f'<div class="price">{price}</div><div>{goal} <b>{state}</b></div>{chart(log, target)}'
+                      f'<p>{forecast(log)}</p><p class="muted">Push alle {i.get("repeat") or OPT["repeat_minutes"]} min, '
+                      f'Priorität {PRIOS.get(i.get("prio"), "Standard")}<br>{escape(i.get("error", ""))}</p>'
+                      + button("pause", key, "Fortsetzen" if i.get("paused") else "Pausieren") + " "
+                      + button("delete", key, "Entfernen") + "</article>")
+        table = (f'<div class="box scroll"><table><tr><th>Vergleich</th><th>Aktuell</th><th>Tiefstpreis</th>'
+                 f'<th>Durchschnitt</th><th>Höchstpreis</th></tr>{rows}</table></div>') if rows else ""
+        html = PAGE + table + f'<main class="grid">{cards or "Noch keine Artikel. Füge oben deinen ersten hinzu."}</main>'
         self.reply("text/html; charset=utf-8", html.encode())
 
     def do_POST(self):
