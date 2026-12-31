@@ -136,12 +136,12 @@ def notify(title, text, url, key=None, prio=None):
     def pushover():
         post("https://api.pushover.net/1/messages.json", {
             "token": OPT["pushover_token"], "user": OPT["pushover_user"],
-            "title": title, "message": text, "url": url, "priority": prio,
+            "title": title, "message": f"{url}\n{text}", "priority": prio,
             **({"retry": 60, "expire": 3600} if prio == 2 else {})},
             ("attachment", image) if image else None)
     def telegram():
         base = f"https://api.telegram.org/bot{OPT['telegram_token']}/"
-        msg = f"{title}\n{text}\n{url}"
+        msg = f"{title}\n{url}\n{text}"
         if image:
             post(base + "sendPhoto", {"chat_id": OPT["telegram_chat_id"], "caption": msg[:1024]}, ("photo", image))
         else:
@@ -149,7 +149,7 @@ def notify(title, text, url, key=None, prio=None):
     def homeassistant():
         service = OPT["notify_service"].removeprefix("notify.")
         req = urllib.request.Request(f"http://supervisor/core/api/services/notify/{service}",
-            json.dumps({"title": title, "message": f"{text}\n{url}"}).encode(),
+            json.dumps({"title": title, "message": f"{url}\n{text}"}).encode(),
             {"Authorization": "Bearer " + os.environ["SUPERVISOR_TOKEN"], "Content-Type": "application/json"})
         urllib.request.urlopen(req, timeout=15).close()
     for name, active, send in (

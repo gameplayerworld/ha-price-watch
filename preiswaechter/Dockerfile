@@ -2,5 +2,5 @@ FROM ghcr.io/home-assistant/base:3.24
 RUN apk add --no-cache python3
 COPY run.sh main.py /
 RUN chmod +x /run.sh
-LABEL io.hass.type="app" io.hass.version="1.2.1"
+LABEL io.hass.type="app" io.hass.version="1.2.2"
 CMD ["/run.sh"]
