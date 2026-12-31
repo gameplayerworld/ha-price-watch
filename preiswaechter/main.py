@@ -1,9 +1,9 @@
 import json, os, re, random, threading, time, urllib.request
 from email.parser import BytesParser
 from email.policy import default
-from html import escape
+from html import escape, unescape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urljoin, urlparse
 
 DB = "/data/items.json"
 OPT = json.load(open("/data/options.json"))
@@ -36,11 +36,48 @@ def offers(node, out):
                 if p: out.append(p)
         for v in node.values(): offers(v, out)
 
-def fetch(url):
+PRIOS = {-2: "Lautlos", -1: "Leise", 0: "Normal", 1: "Hoch", 2: "Notfall (mit Bestätigung)"}
+
+def get(url, limit):
     req = urllib.request.Request(url, headers={
-        "User-Agent": "HA-Preiswaechter/1.0", "Accept-Language": "de-DE"})
+        "User-Agent": "HA-Preiswaechter/1.2", "Accept-Language": "de-DE"})
     with urllib.request.urlopen(req, timeout=30) as r:
-        page = r.read(5_000_000).decode("utf-8", "replace")
+        return r.read(limit)
+
+def grab_image(base, page, key):
+    """Speichert das Produktbild der Seite, falls noch keines vorhanden ist."""
+    if os.path.exists(img_path(key)): return
+    patterns = (
+        r'<meta[^>]+(?:property|name)=["\'](?:og:image|twitter:image)["\'][^>]+content=["\']([^"\']+)',
+        r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+(?:property|name)=["\']og:image["\']',
+        r'data-old-hires="(https[^"]+)"', r'"hiRes":"(https[^"]+)"',
+        r'data-a-dynamic-image="\{&quot;(https.+?)&quot;',
+        r'"image"\s*:\s*\[?\s*"([^"]+)"')
+    for pattern in patterns:
+        m = re.search(pattern, page)
+        if not m: continue
+        src = urljoin(base, unescape(m[1]).replace("\\/", "/"))
+        if urlparse(src).scheme not in ("http", "https"): continue
+        try:
+            data = get(src, 5_000_001)
+            if len(data) <= 5_000_000 and mime(data):
+                with open(img_path(key), "wb") as f: f.write(data)
+                return
+        except Exception as e:
+            print("Bild nicht geladen:", e)
+
+def fetch(url, key, image_url=""):
+    if image_url and not os.path.exists(img_path(key)):
+        try:
+            data = get(image_url, 5_000_001)
+            if mime(data) and len(data) <= 5_000_000:
+                with open(img_path(key), "wb") as f: f.write(data)
+            else:
+                grab_image(image_url, data.decode("utf-8", "replace"), key)
+        except Exception as e:
+            print("Bild-Link nicht geladen:", e)
+    page = get(url, 5_000_000).decode("utf-8", "replace")
+    grab_image(url, page, key)
     found = []
     for block in re.findall(r'<script[^>]*ld\+json[^>]*>(.*?)</script>', page, re.S):
         try: offers(json.loads(block), found)
@@ -72,7 +109,8 @@ def post(url, fields, file=None, headers=None):
     req = urllib.request.Request(url, body, {"Content-Type": "multipart/form-data; boundary=" + mark})
     urllib.request.urlopen(req, timeout=30).close()
 
-def notify(title, text, url, key=None):
+def notify(title, text, url, key=None, prio=None):
+    if prio is None: prio = OPT.get("pushover_priority", 0)
     image = None
     if key and os.path.exists(img_path(key)):
         with open(img_path(key), "rb") as f: image = f.read()
@@ -80,7 +118,8 @@ def notify(title, text, url, key=None):
     def pushover():
         post("https://api.pushover.net/1/messages.json", {
             "token": OPT["pushover_token"], "user": OPT["pushover_user"],
-            "title": title, "message": text, "url": url},
+            "title": title, "message": text, "url": url, "priority": prio,
+            **({"retry": 60, "expire": 3600} if prio == 2 else {})},
             ("attachment", image) if image else None)
     def telegram():
         base = f"https://api.telegram.org/bot{OPT['telegram_token']}/"
@@ -128,7 +167,7 @@ def check_all(force=False):
             wait = OPT["interval_minutes"] * 60
             new = {}
             try:
-                prices = fetch(item["url"])
+                prices = fetch(item["url"], key, item.get("image_url", ""))
                 price = prices[0]
                 new["ref"] = item.get("ref") or (item.get("history") or [price])[0]
                 why = reason({**item, **new}, prices)
@@ -138,7 +177,7 @@ def check_all(force=False):
                     wait = min(wait, repeat)
                     if time.time() - item.get("last_push", 0) >= repeat - 60:
                         sent, errors = notify("Preisalarm: " + item["name"],
-                                              f"{price:.2f} €, {why}", item["url"], key)
+                                              f"{price:.2f} €, {why}", item["url"], key, item.get("prio"))
                         if sent: new["last_push"] = time.time()
                         new["error"] = "; ".join(errors) or ("" if sent else "Kein Push-Dienst eingerichtet")
                 else:
@@ -187,7 +226,11 @@ img{max-width:8rem;max-height:8rem;float:right}b{font-size:1.3rem}li form{displa
 <input name="value" inputmode="decimal" placeholder="Wert" required><br>
 Push wiederholen alle <input name="repeat" type="number" min="1" placeholder="Standard">
 <select name="unit"><option value="1">Minuten</option><option value="60">Stunden</option></select><br>
-<label>Bild (max. 5 MB) <input name="image" type="file" accept="image/*"></label><br>
+Pushover-Priorität <select name="prio"><option value="">Standard</option>
+<option value="-2">Lautlos</option><option value="-1">Leise</option><option value="0">Normal</option>
+<option value="1">Hoch</option><option value="2">Notfall (mit Bestätigung)</option></select><br>
+<input class="w" name="image_url" type="url" placeholder="Ersatz für das Bild: Bild-Link oder Amazon-Produktlink (optional)">
+<label>Eigenes Bild (optional, max. 5 MB) <input name="image" type="file" accept="image/*"></label><br>
 <button>Artikel hinzufügen</button></form>
 <form method="post" action="check"><button>Jetzt prüfen</button></form>
 <form method="post" action="test"><button>Test-Push senden</button></form><ul>"""
@@ -224,8 +267,8 @@ class Web(BaseHTTPRequestHandler):
             state = "pausiert" if i.get("paused") else "Ziel erreicht" if i.get("hit") else ""
             html += (f'<li>{img}<a href="{escape(i["url"])}" target="_blank" rel="noreferrer">{escape(i["name"])}</a>'
                      f'<br>Aktuell: <b>{price}</b><br>{goal}<br>Wiederholung: alle '
-                     f'{i.get("repeat") or OPT["repeat_minutes"]} min<br>{state} {escape(i.get("error", ""))}<br>'
-                     + button("pause", key, "Fortsetzen" if i.get("paused") else "Pausieren")
+                     f'{i.get("repeat") or OPT["repeat_minutes"]} min<br>Priorität: {PRIOS.get(i.get("prio"), "Standard")}<br>{state} {escape(i.get("error", ""))}<br>'
+                     + button("test", key, "Test-Push") + button("pause", key, "Fortsetzen" if i.get("paused") else "Pausieren")
                      + button("delete", key, "Entfernen") + "</li>")
         self.reply("text/html; charset=utf-8", html.encode())
 
@@ -238,8 +281,14 @@ class Web(BaseHTTPRequestHandler):
         if action == "check":
             threading.Thread(target=check_all, args=(True,), daemon=True).start()
         elif action == "test":
-            notify("Preiswächter", "Test erfolgreich", "https://geizhals.de",
-                   next((k for k in load() if os.path.exists(img_path(k))), None))
+            items = load()
+            key = d.get("id") or next(reversed(items), None)
+            item = items.get(key)
+            if item:
+                price = f"{item['price']:.2f} €" if item.get("price") else "Preis noch unbekannt"
+                notify("Test: " + item["name"], price, item["url"], key, item.get("prio"))
+            else:
+                notify("Preiswächter", "Test erfolgreich", "https://geizhals.de")
         else:
             with LOCK:
                 items = load()
@@ -253,7 +302,9 @@ class Web(BaseHTTPRequestHandler):
                     mode = "percent" if d.get("mode") == "percent" else "target"
                     repeat = int(number(d.get("repeat", "")) or 0) * (60 if d.get("unit") == "60" else 1)
                     items[key] = {"name": d.get("name", "Artikel"), "url": d["url"],
-                                  mode: number(d.get("value", "")), "repeat": max(repeat, 5) if repeat else 0}
+                                  mode: number(d.get("value", "")), "repeat": max(repeat, 5) if repeat else 0,
+                                  "image_url": d.get("image_url", ""),
+                                  "prio": int(d["prio"]) if d.get("prio") else None}
                     if image and len(image) <= 5_000_000 and mime(image):
                         with open(img_path(key), "wb") as f: f.write(image)
                 save(items)

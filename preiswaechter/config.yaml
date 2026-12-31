@@ -1,5 +1,5 @@
 name: "Preiswächter"
-version: "1.1.0"
+version: "1.2.0"
 slug: preiswaechter
 description: "Überwacht Produktseiten und meldet mögliche Preisfehler per Push"
 arch: [amd64, aarch64]
@@ -13,6 +13,7 @@ options:
   interval_minutes: 60
   repeat_minutes: 60
   drop_percent: 40
+  pushover_priority: 0
 schema:
   pushover_token: password?
   pushover_user: password?
@@ -22,3 +23,4 @@ schema:
   interval_minutes: int(5,1440)
   repeat_minutes: int(5,10080)
   drop_percent: int(1,95)
+  pushover_priority: int(-2,2)
