@@ -1,5 +1,5 @@
 name: "Preiswächter"
-version: "1.0.0"
+version: "1.1.0"
 slug: preiswaechter
 description: "Überwacht Produktseiten und meldet mögliche Preisfehler per Push"
 arch: [amd64, aarch64]
@@ -10,10 +10,15 @@ panel_icon: mdi:tag-search
 panel_title: Preiswächter
 homeassistant_api: true
 options:
-  notify_service: "notify"
   interval_minutes: 60
+  repeat_minutes: 60
   drop_percent: 40
 schema:
-  notify_service: str
-  interval_minutes: int(15,1440)
-  drop_percent: int(10,95)
+  pushover_token: password?
+  pushover_user: password?
+  telegram_token: password?
+  telegram_chat_id: str?
+  notify_service: str?
+  interval_minutes: int(5,1440)
+  repeat_minutes: int(5,10080)
+  drop_percent: int(1,95)
