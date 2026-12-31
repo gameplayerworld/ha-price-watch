@@ -1,0 +1,19 @@
+name: "Preiswächter"
+version: "1.0.0"
+slug: preiswaechter
+description: "Überwacht Produktseiten und meldet mögliche Preisfehler per Push"
+arch: [amd64, aarch64]
+init: false
+ingress: true
+ingress_port: 8099
+panel_icon: mdi:tag-search
+panel_title: Preiswächter
+homeassistant_api: true
+options:
+  notify_service: "notify"
+  interval_minutes: 60
+  drop_percent: 40
+schema:
+  notify_service: str
+  interval_minutes: int(15,1440)
+  drop_percent: int(10,95)
