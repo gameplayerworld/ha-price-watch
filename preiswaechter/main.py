@@ -253,7 +253,7 @@ def check_all(force=False):
             new["next"] = time.time() + wait
             with LOCK:
                 items = load()
-                if key in items:
+                if key in items and items[key].get("rev") == item.get("rev"):
                     items[key].update(new)
                     save(items)
             time.sleep(random.uniform(3, 8))
@@ -286,7 +286,7 @@ input,select,button{font:inherit;color:inherit;background:var(--card);border:1px
 button{cursor:pointer;font-weight:600}button:hover{border-color:var(--accent)}.w{width:100%}
 header,.row{display:flex;justify-content:space-between;align-items:center;gap:.5rem;flex-wrap:wrap}
 .box,details,.card{background:var(--card);border-radius:.9rem;padding:1rem;margin:.8rem 0}summary{cursor:pointer;font-weight:600;color:var(--accent)}
-.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(20rem,100%),1fr));gap:1rem}.card{margin:0}.card form{display:inline}.hit{outline:2px solid var(--good)}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(20rem,100%),1fr));gap:1rem}.card{margin:0}.card>form{display:inline}[popover]{background:var(--card);color:var(--text);border:1px solid var(--line);border-radius:.9rem;padding:1.2rem;width:min(30rem,90vw);box-sizing:border-box}[popover]::backdrop{background:#0008}[popover] form{display:inline}.hit{outline:2px solid var(--good)}
 .card img{width:4.5rem;height:4.5rem;object-fit:contain;background:#fff;border-radius:.5rem}.card a{color:inherit;font-weight:600;flex:1}
 .price{font-size:2rem;font-weight:700}.muted{color:var(--muted);font-size:.85rem}
 svg{width:100%;height:6rem}path{fill:none;stroke:var(--accent);stroke-width:2;vector-effect:non-scaling-stroke}
@@ -313,6 +313,33 @@ Pushover-Priorität <select name="prio"><option value="">Standard</option>
 def button(action, key, label):
     return (f'<form method="post" action="{action}"><input type="hidden" name="id" value="{key}">'
             f'<button>{label}</button></form> ')
+
+def opt(value, label, current):
+    return f'<option value="{value}"{" selected" if str(value) == str(current) else ""}>{label}</option>'
+
+def edit_form(key, i):
+    percent = not i.get("target")
+    value = i.get("percent") if percent else i.get("target")
+    repeat = i.get("repeat") or 0
+    unit = 60 if repeat and repeat % 60 == 0 else 1
+    prio = "" if i.get("prio") is None else i["prio"]
+    return (f'<div popover id="e{key}"><h2>Artikel bearbeiten</h2>'
+            f'<form class="edit" method="post" action="edit" enctype="multipart/form-data">'
+            f'<input type="hidden" name="id" value="{key}">'
+            f'<input class="w" name="name" value="{escape(i["name"])}" required>'
+            f'<input class="w" name="url" type="url" value="{escape(i["url"])}" required>'
+            f'<select name="mode">{opt("target", "Wunschpreis in €", "percent" if percent else "target")}'
+            f'{opt("percent", "Rabatt in %", "percent" if percent else "target")}</select> '
+            f'<input name="value" inputmode="decimal" value="{f"{value:.2f}".replace(".", ",") if value else ""}"><br>'
+            f'Push alle <input name="repeat" type="number" min="1" placeholder="Standard" value="{repeat // unit or ""}">'
+            f'<select name="unit">{opt(1, "Minuten", unit)}{opt(60, "Stunden", unit)}</select><br>'
+            f'Priorität <select name="prio">{opt("", "Standard", prio)}'
+            + "".join(opt(k, v, prio) for k, v in PRIOS.items()) +
+            f'</select><input class="w" name="image_url" type="url" placeholder="Neuer Bild-Link (optional)" '
+            f'value="{escape(i.get("image_url", ""))}">'
+            f'<label>Neues Bild <input name="image" type="file" accept="image/*"></label><br>'
+            f'<button>Änderungen speichern</button> '
+            f'<button type="button" popovertarget="e{key}" popovertargetaction="hide">Abbrechen</button></form></div>')
 
 class Web(BaseHTTPRequestHandler):
     def allowed(self):
@@ -350,7 +377,12 @@ class Web(BaseHTTPRequestHandler):
                       f'<p>{forecast(log)}</p><p class="muted">Push alle {i.get("repeat") or OPT["repeat_minutes"]} min, '
                       f'Priorität {PRIOS.get(i.get("prio"), "Standard")}<br>{escape(i.get("error", ""))}</p>'
                       + button("pause", key, "Fortsetzen" if i.get("paused") else "Pausieren") + " "
-                      + button("delete", key, "Entfernen") + "</article>")
+                      + f' <button type="button" popovertarget="e{key}">Bearbeiten</button> '
+                      + f'<button type="button" popovertarget="d{key}">Entfernen</button>'
+                      + f'<div popover id="d{key}"><p><b>„{name}“ wirklich entfernen?</b><br>Der Preisverlauf wird gelöscht.</p>'
+                      + button("delete", key, "Ja, entfernen")
+                      + f'<button type="button" popovertarget="d{key}" popovertargetaction="hide">Abbrechen</button></div>'
+                      + edit_form(key, i) + "</article>")
         table = (f'<div class="box scroll"><table><tr><th>Vergleich</th><th>Aktuell</th><th>Tiefstpreis</th>'
                  f'<th>Durchschnitt</th><th>Höchstpreis</th></tr>{rows}</table></div>') if rows else ""
         html = PAGE + table + f'<main class="grid">{cards or "Noch keine Artikel. Füge oben deinen ersten hinzu."}</main>'
@@ -381,16 +413,30 @@ class Web(BaseHTTPRequestHandler):
                     if os.path.exists(img_path(key)): os.remove(img_path(key))
                 elif action == "pause" and key in items:
                     items[key]["paused"] = not items[key].get("paused")
-                elif action == "add" and urlparse(d.get("url", "")).scheme in ("http", "https"):
-                    key = str(time.time_ns())
+                elif action in ("add", "edit") and urlparse(d.get("url", "")).scheme in ("http", "https"):
+                    if action == "add": key, old = str(time.time_ns()), {}
+                    elif key in items: old = items[key]
+                    else: return self.send_error(404)
                     mode = "percent" if d.get("mode") == "percent" else "target"
                     repeat = int(number(d.get("repeat", "")) or 0) * (60 if d.get("unit") == "60" else 1)
-                    items[key] = {"name": d.get("name", "Artikel"), "url": d["url"],
-                                  mode: number(d.get("value", "")), "repeat": max(repeat, 5) if repeat else 0,
-                                  "image_url": d.get("image_url", ""),
-                                  "prio": int(d["prio"]) if d.get("prio") else None}
-                    if image and len(image) <= 5_000_000 and mime(image):
-                        with open(img_path(key), "wb") as f: f.write(image)
+                    moved = old.get("url") != d["url"]
+                    item = dict(old)
+                    if moved:
+                        for field in ("price", "ref", "log", "history"): item.pop(field, None)
+                    item.pop("target", None)
+                    item.pop("percent", None)
+                    item.update({"name": d.get("name") or "Artikel", "url": d["url"],
+                                 mode: number(d.get("value", "")), "repeat": max(repeat, 5) if repeat else 0,
+                                 "image_url": d.get("image_url", ""),
+                                 "prio": int(d["prio"]) if d.get("prio") else None,
+                                 "hit": False, "error": "", "last_push": 0, "next": 0,
+                                 "rev": old.get("rev", 0) + 1})
+                    items[key] = item
+                    upload = image if image and len(image) <= 5_000_000 and mime(image) else None
+                    if (upload or moved or old.get("image_url", "") != item["image_url"]) and os.path.exists(img_path(key)):
+                        os.remove(img_path(key))
+                    if upload:
+                        with open(img_path(key), "wb") as f: f.write(upload)
                 save(items)
         self.send_response(303)
         self.send_header("Location", "./")
