@@ -50,7 +50,8 @@ def grab_image(base, page, key):
     patterns = (
         r'<meta[^>]+(?:property|name)=["\'](?:og:image|twitter:image)["\'][^>]+content=["\']([^"\']+)',
         r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+(?:property|name)=["\']og:image["\']',
-        r'data-old-hires="(https[^"]+)"', r'"hiRes":"(https[^"]+)"',
+        r'data-old-hires="(https[^"]+)"',
+        r'id="landingImage"[^>]+src="(https[^"]+)"', r'src="(https[^"]+)"[^>]+id="landingImage"', r'"hiRes":"(https[^"]+)"',
         r'data-a-dynamic-image="\{&quot;(https.+?)&quot;',
         r'"image"\s*:\s*\[?\s*"([^"]+)"')
     for pattern in patterns:
@@ -65,6 +66,18 @@ def grab_image(base, page, key):
                 return
         except Exception as e:
             print("Bild nicht geladen:", e)
+
+def amazon_price(page):
+    for box in ("corePriceDisplay_desktop_feature_div", "corePrice_feature_div", "apex_desktop"):
+        start = page.find(f'id="{box}"')
+        if start < 0: continue
+        part = page[start:start + 6000]
+        m = re.search(r'class="a-offscreen">\s*([\d.,]+)\s*(?:€|&euro;)', part)
+        if m: return number(m[1])
+        m = re.search(r'a-price-whole">([\d.]+).*?a-price-fraction">(\d+)', part, re.S)
+        if m: return number(f"{m[1]},{m[2]}")
+    m = re.search(r'"priceAmount"\s*:\s*([\d.]+)', page)
+    if m: return float(m[1]) or None
 
 def fetch(url, key, image_url=""):
     if image_url and not os.path.exists(img_path(key)):
@@ -85,6 +98,11 @@ def fetch(url, key, image_url=""):
     if not found:
         m = re.search(r'(?:itemprop="price"|property="product:price:amount")[^>]*content="([^"]+)"', page)
         if m and number(m[1]): found = [number(m[1])]
+    if not found and ("amazon." in url or "amzn." in url):
+        if "validateCaptcha" in page or "api-services-support@amazon.com" in page:
+            raise ValueError("Amazon blockiert die automatische Abfrage (Captcha)")
+        price = amazon_price(page)
+        if price: found = [price]
     if not found: raise ValueError("Kein Preis auf der Seite gefunden")
     return sorted(found)
 
@@ -268,7 +286,7 @@ class Web(BaseHTTPRequestHandler):
             html += (f'<li>{img}<a href="{escape(i["url"])}" target="_blank" rel="noreferrer">{escape(i["name"])}</a>'
                      f'<br>Aktuell: <b>{price}</b><br>{goal}<br>Wiederholung: alle '
                      f'{i.get("repeat") or OPT["repeat_minutes"]} min<br>Priorität: {PRIOS.get(i.get("prio"), "Standard")}<br>{state} {escape(i.get("error", ""))}<br>'
-                     + button("test", key, "Test-Push") + button("pause", key, "Fortsetzen" if i.get("paused") else "Pausieren")
+                     + button("pause", key, "Fortsetzen" if i.get("paused") else "Pausieren")
                      + button("delete", key, "Entfernen") + "</li>")
         self.reply("text/html; charset=utf-8", html.encode())
 
